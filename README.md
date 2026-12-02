@@ -66,3 +66,7 @@ Assets/                           # app icon & menu bar icon
 - `Assets/AppIcon.svg`: the app icon (Finder, Spotlight, Launchpad). `AppIcon.iconset` is pre-rendered from it; `build.sh` uses `iconutil` to produce the `.icns`.
 - `Assets/MenuBarIcon.svg`: the menu bar icon. It is a template image, so it adapts to light and dark menu bars.
 - After editing an SVG, re-render the PNGs (e.g. `rsvg-convert -w 36 -h 36 MenuBarIcon.svg -o MenuBarIcon@2x.png`) and run `./build.sh --install`.
+
+## License
+
+[MIT](LICENSE)
