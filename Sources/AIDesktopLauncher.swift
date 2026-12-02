@@ -1,6 +1,6 @@
-// AI Desktop Launcher — menu bar app quản lý nhiều profile Claude Desktop & Codex/ChatGPT Desktop.
-// Tương thích dữ liệu với claude-mac-profile (~/.claude-<tên>) và codex-mac-profile (~/.codex-<tên>).
-// Yêu cầu macOS 13+.
+// AI Desktop Launcher — menu bar app for managing multiple Claude Desktop & Codex/ChatGPT Desktop profiles.
+// Data-compatible with claude-mac-profile (~/.claude-<name>) and codex-mac-profile (~/.codex-<name>).
+// Requires macOS 13+.
 
 import SwiftUI
 import AppKit
@@ -16,7 +16,7 @@ enum Tool: String, CaseIterable, Identifiable {
     var prefix: String { self == .claude ? ".claude-" : ".codex-" }
     var marker: String { self == .claude ? ".claude-mac-profile" : ".codex-mac-profile" }
 
-    /// Dấu hiệu nhận ra thư mục là profile thật (tránh nhầm thư mục khác cùng tiền tố)
+    /// Signals that a folder is a real profile (avoids picking up unrelated folders with the same prefix)
     var signals: [String] {
         self == .claude
             ? [marker, "Preferences", "Local Storage"]
@@ -42,13 +42,13 @@ enum Tool: String, CaseIterable, Identifiable {
 struct Profile: Identifiable, Hashable {
     let tool: Tool
     let name: String
-    /// Claude: thư mục --user-data-dir. Codex: CODEX_HOME.
+    /// Claude: the --user-data-dir folder. Codex: CODEX_HOME.
     let dir: String
 
     var id: String { tool.rawValue + ":" + name }
     var isDefault: Bool { name == "default" }
 
-    /// Thư mục Electron truyền qua --user-data-dir (nil = dùng mặc định của app)
+    /// Electron folder passed via --user-data-dir (nil = use the app's default)
     var userDataDir: String? {
         if isDefault { return nil }
         return tool == .claude ? dir : dir + "/electron-user-data"
@@ -87,7 +87,7 @@ final class ProfileStore: ObservableObject {
         }
     }
 
-    // MARK: Quét
+    // MARK: Scan
 
     func refresh() {
         var result: [Tool: [Profile]] = [:]
@@ -134,7 +134,7 @@ final class ProfileStore: ObservableObject {
 
     private func isRunning(_ p: Profile, cmds: [String]) -> Bool {
         guard let app = p.tool.appURL else { return false }
-        // Chỉ xét tiến trình chính (Contents/MacOS), bỏ qua các Helper
+        // Only consider the main process (Contents/MacOS), skip Helpers
         let exe = app.path + "/Contents/MacOS/"
         let mains = cmds.filter { $0.hasPrefix(exe) }
         if let ud = p.userDataDir {
@@ -145,11 +145,11 @@ final class ProfileStore: ObservableObject {
 
     func isRunning(_ p: Profile) -> Bool { running.contains(p.id) }
 
-    // MARK: Hành động
+    // MARK: Actions
 
     func launch(_ p: Profile) {
         guard let app = p.tool.appURL else {
-            info("Chưa cài \(p.tool.title)", "Không tìm thấy app \(p.tool.title) trong /Applications.")
+            info("\(p.tool.title) is not installed", "Could not find \(p.tool.title) in /Applications.")
             return
         }
         prepare(p)
@@ -170,10 +170,10 @@ final class ProfileStore: ObservableObject {
             proc.waitUntilExit()
             if proc.terminationStatus != 0 {
                 let msg = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-                info("Không mở được \(p.tool.title) (\(p.name))", msg)
+                info("Could not open \(p.tool.title) (\(p.name))", msg)
             }
         } catch {
-            info("Không mở được \(p.tool.title) (\(p.name))", error.localizedDescription)
+            info("Could not open \(p.tool.title) (\(p.name))", error.localizedDescription)
         }
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 2_000_000_000)
@@ -193,12 +193,12 @@ final class ProfileStore: ObservableObject {
     func addProfile(_ tool: Tool) {
         guard let name = promptName(tool: tool) else { return }
         guard isValidName(name), name != "default" else {
-            info("Tên không hợp lệ", "Chỉ dùng chữ, số, '-' và '_' (không dùng \"default\").")
+            info("Invalid name", "Use only letters, digits, '-' and '_' (not \"default\").")
             return
         }
         let dir = NSHomeDirectory() + "/" + tool.prefix + name
         if fm.fileExists(atPath: dir), profiles[tool]?.contains(where: { $0.name == name }) == true {
-            info("Đã có profile \"\(name)\"", "Mở profile đó từ menu.")
+            info("Profile \"\(name)\" already exists", "Open it from the menu.")
             return
         }
         let p = Profile(tool: tool, name: name, dir: dir)
@@ -209,7 +209,7 @@ final class ProfileStore: ObservableObject {
 
     func createLauncher(_ p: Profile) {
         guard let app = p.tool.appURL else {
-            info("Chưa cài \(p.tool.title)", "Không tìm thấy app \(p.tool.title).")
+            info("\(p.tool.title) is not installed", "Could not find \(p.tool.title).")
             return
         }
         let bundle = p.launcherURL
@@ -233,7 +233,7 @@ final class ProfileStore: ObservableObject {
             try script.write(to: exe, atomically: true, encoding: .utf8)
             try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: exe.path)
 
-            // Dùng lại icon của app gốc
+            // Reuse the original app's icon
             if let iconName = Bundle(url: app)?.infoDictionary?["CFBundleIconFile"] as? String {
                 let file = iconName.hasSuffix(".icns") ? iconName : iconName + ".icns"
                 let src = app.appendingPathComponent("Contents/Resources/" + file)
@@ -258,7 +258,7 @@ final class ProfileStore: ObservableObject {
 
             NSWorkspace.shared.activateFileViewerSelecting([bundle])
         } catch {
-            info("Không tạo được launcher", error.localizedDescription)
+            info("Could not create launcher", error.localizedDescription)
         }
     }
 
@@ -274,18 +274,18 @@ final class ProfileStore: ObservableObject {
     func delete(_ p: Profile) {
         guard !p.isDefault else { return }
         if isRunning(p) {
-            info("Profile đang chạy", "Thoát \(p.tool.title) (\(p.name)) trước khi xoá.")
+            info("Profile is running", "Quit \(p.tool.title) (\(p.name)) before deleting it.")
             return
         }
-        guard confirm("Xoá profile \(p.tool.title) \"\(p.name)\"?",
-                      "Thư mục \(p.dir) và launcher (nếu có) sẽ được chuyển vào Thùng rác.") else { return }
+        guard confirm("Delete \(p.tool.title) profile \"\(p.name)\"?",
+                      "The folder \(p.dir) and its launcher (if any) will be moved to the Trash.") else { return }
         do {
             try fm.trashItem(at: URL(fileURLWithPath: p.dir), resultingItemURL: nil)
             if fm.fileExists(atPath: p.launcherURL.path) {
                 try? fm.trashItem(at: p.launcherURL, resultingItemURL: nil)
             }
         } catch {
-            info("Không xoá được", error.localizedDescription)
+            info("Could not delete", error.localizedDescription)
         }
         refresh()
     }
@@ -294,23 +294,23 @@ final class ProfileStore: ObservableObject {
         do {
             if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
         } catch {
-            info("Không đổi được cài đặt", error.localizedDescription)
+            info("Could not change setting", error.localizedDescription)
         }
         launchAtLogin = SMAppService.mainApp.status == .enabled
     }
 
-    // MARK: Hộp thoại
+    // MARK: Dialogs
 
     private func promptName(tool: Tool) -> String? {
         NSApp.activate(ignoringOtherApps: true)
         let a = NSAlert()
-        a.messageText = "Profile \(tool.title) mới"
-        a.informativeText = "Đặt tên (chữ, số, '-' và '_'). App sẽ mở ngay để bạn đăng nhập.\nMẹo: tắt các cửa sổ \(tool.title) khác trước khi đăng nhập."
+        a.messageText = "New \(tool.title) profile"
+        a.informativeText = "Choose a name (letters, digits, '-' and '_'). The app opens right away so you can sign in.\nTip: close other \(tool.title) windows before signing in."
         let tf = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
-        tf.placeholderString = "vd: work"
+        tf.placeholderString = "e.g. work"
         a.accessoryView = tf
-        a.addButton(withTitle: "Tạo & mở")
-        a.addButton(withTitle: "Huỷ")
+        a.addButton(withTitle: "Create & Open")
+        a.addButton(withTitle: "Cancel")
         a.window.initialFirstResponder = tf
         guard a.runModal() == .alertFirstButtonReturn else { return nil }
         return tf.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -330,8 +330,8 @@ final class ProfileStore: ObservableObject {
         a.alertStyle = .warning
         a.messageText = title
         a.informativeText = text
-        a.addButton(withTitle: "Xoá")
-        a.addButton(withTitle: "Huỷ")
+        a.addButton(withTitle: "Delete")
+        a.addButton(withTitle: "Cancel")
         return a.runModal() == .alertFirstButtonReturn
     }
 }
@@ -343,38 +343,38 @@ struct MenuContent: View {
 
     var body: some View {
         ForEach(Tool.allCases) { tool in
-            Section(tool.appURL == nil ? "\(tool.title) — chưa cài" : tool.title) {
+            Section(tool.appURL == nil ? "\(tool.title) — not installed" : tool.title) {
                 ForEach(store.profiles[tool] ?? []) { p in
                     Button(label(p)) { store.launch(p) }
                         .disabled(tool.appURL == nil)
                 }
-                Menu("Quản lý \(tool.title)") {
+                Menu("Manage \(tool.title)") {
                     ForEach(store.profiles[tool] ?? []) { p in
                         Menu(p.name) {
-                            Button("Mở") { store.launch(p) }
-                            Button("Tạo launcher cho Dock") { store.createLauncher(p) }
-                            Button("Hiện thư mục dữ liệu") { store.revealData(p) }
+                            Button("Open") { store.launch(p) }
+                            Button("Create Dock Launcher") { store.createLauncher(p) }
+                            Button("Show Data Folder") { store.revealData(p) }
                             if tool == .codex {
-                                Button("Copy lệnh Codex CLI") { store.copyCLI(p) }
+                                Button("Copy Codex CLI Command") { store.copyCLI(p) }
                             }
                             if !p.isDefault {
                                 Divider()
-                                Button("Xoá profile…") { store.delete(p) }
+                                Button("Delete Profile…") { store.delete(p) }
                             }
                         }
                     }
                     Divider()
-                    Button("Thêm profile \(tool.title)…") { store.addProfile(tool) }
+                    Button("Add \(tool.title) Profile…") { store.addProfile(tool) }
                 }
             }
         }
         Divider()
-        Toggle("Mở cùng macOS", isOn: Binding(
+        Toggle("Open at Login", isOn: Binding(
             get: { store.launchAtLogin },
             set: { store.setLaunchAtLogin($0) }
         ))
-        Button("Làm mới") { store.refresh() }.keyboardShortcut("r")
-        Button("Thoát AI Desktop Launcher") { NSApp.terminate(nil) }.keyboardShortcut("q")
+        Button("Refresh") { store.refresh() }.keyboardShortcut("r")
+        Button("Quit AI Desktop Launcher") { NSApp.terminate(nil) }.keyboardShortcut("q")
     }
 
     private func label(_ p: Profile) -> String {
@@ -382,7 +382,7 @@ struct MenuContent: View {
     }
 }
 
-/// Icon menu bar (template image: macOS tự đổi màu theo nền sáng/tối)
+/// Menu bar icon (template image: macOS tints it for light/dark menu bars)
 func menuBarImage() -> NSImage {
     let size = NSSize(width: 18, height: 18)
     let img = NSImage(size: size)

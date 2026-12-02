@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Build "AI Desktop Launcher.app".  Dùng:  ./build.sh            (chỉ build vào ./build)
-#                                  ./build.sh --install  (build + cài vào ~/Applications + mở)
+# Build "AI Desktop Launcher.app".  Usage:  ./build.sh            (build into ./build only)
+#                                   ./build.sh --install  (build + install to ~/Applications + open)
 set -euo pipefail
 cd "$(dirname "$0")"
 
 APP="AI Desktop Launcher.app"
 EXE="AIDesktopLauncher"
 OUT="build/$APP"
-OLD_APP="claudex-desktop-mac-profile.app"   # tên cũ, gỡ khi cài
+OLD_APP="claudex-desktop-mac-profile.app"   # old name, removed on install
 
-command -v swiftc >/dev/null || { echo "Cần Xcode Command Line Tools: xcode-select --install"; exit 1; }
+command -v swiftc >/dev/null || { echo "Xcode Command Line Tools required: xcode-select --install"; exit 1; }
 
 rm -rf build
 mkdir -p "$OUT/Contents/MacOS" "$OUT/Contents/Resources"
@@ -30,7 +30,7 @@ else
   cp Assets/AppIcon.icns "$OUT/Contents/Resources/AppIcon.icns"
 fi
 codesign --force --sign - "$OUT" >/dev/null
-echo "→ Đã build: $(pwd)/$OUT"
+echo "→ Built: $(pwd)/$OUT"
 
 if [[ "${1:-}" == "--install" ]]; then
   mkdir -p "$HOME/Applications"
@@ -41,5 +41,5 @@ if [[ "${1:-}" == "--install" ]]; then
   cp -R "$OUT" "$HOME/Applications/"
   touch "$HOME/Applications/$APP"
   open "$HOME/Applications/$APP"
-  echo "→ Đã cài vào ~/Applications và mở. Icon nằm trên thanh menu."
+  echo "→ Installed to ~/Applications and opened. Look for the icon in the menu bar."
 fi

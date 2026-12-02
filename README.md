@@ -25,19 +25,17 @@ After changing the code, run `./build.sh --install` again.
 
 ## Usage
 
-The app's UI is in Vietnamese; menu labels are shown in quotes below.
-
 Click the menu bar icon:
 
 - Each app (Claude, Codex) has its own list of profiles. Click a name to open it. `●` means running, `○` means not running.
-- **"Quản lý Claude" / "Quản lý Codex"** (Manage):
-  - **"Thêm profile…"** (Add profile): enter a name (letters, digits, `-`, `_`); the app opens right away so you can sign in.
-  - **"Tạo launcher cho Dock"** (Create Dock launcher): creates `~/Applications/<App> (<name>).app` using the original app's icon, which you can drag to the Dock.
-  - **"Hiện thư mục dữ liệu"** (Show data folder): reveals the profile folder in Finder.
-  - **"Copy lệnh Codex CLI"** (Copy Codex CLI command): copies `CODEX_HOME="…" codex` so you can use the Codex CLI with the same profile.
-  - **"Xoá profile…"** (Delete profile): moves the profile folder and its launcher to the Trash. The `default` profile cannot be deleted.
-- **"Mở cùng macOS"** (Open at login): start automatically when you log in.
-- **"Làm mới"** (Refresh, `⌘R`), **"Thoát"** (Quit, `⌘Q`).
+- **Manage Claude / Manage Codex**:
+  - **Add Profile…**: enter a name (letters, digits, `-`, `_`); the app opens right away so you can sign in.
+  - **Create Dock Launcher**: creates `~/Applications/<App> (<name>).app` using the original app's icon, which you can drag to the Dock.
+  - **Show Data Folder**: reveals the profile folder in Finder.
+  - **Copy Codex CLI Command**: copies `CODEX_HOME="…" codex` so you can use the Codex CLI with the same profile.
+  - **Delete Profile…**: moves the profile folder and its launcher to the Trash. The `default` profile cannot be deleted.
+- **Open at Login**: start automatically when you log in.
+- **Refresh** (`⌘R`), **Quit** (`⌘Q`).
 
 ## Profile data
 
