@@ -1,16 +1,16 @@
 # AI Desktop Launcher
 
-Menu bar app cho macOS để mở và quản lý nhiều profile **Claude Desktop** và **Codex/ChatGPT Desktop** song song, mỗi profile một tài khoản và dữ liệu riêng.
+A macOS menu bar app for launching and managing multiple **Claude Desktop** and **Codex/ChatGPT Desktop** profiles side by side. Each profile has its own account and data.
 
-App chỉ có icon trên thanh menu, không hiện ở Dock.
+The app lives only in the menu bar; it has no Dock icon.
 
-## Yêu cầu
+## Requirements
 
-- macOS 13 trở lên
+- macOS 13 or later
 - Xcode Command Line Tools: `xcode-select --install`
-- Đã cài Claude Desktop (`Claude.app`) và/hoặc Codex/ChatGPT Desktop (`Codex.app` hoặc `ChatGPT.app`) trong `/Applications` hoặc `~/Applications`
+- Claude Desktop (`Claude.app`) and/or Codex/ChatGPT Desktop (`Codex.app` or `ChatGPT.app`) installed in `/Applications` or `~/Applications`
 
-## Cài đặt
+## Installation
 
 ```bash
 git clone https://github.com/phuongbv00/ai-desktop-launcher.git
@@ -18,51 +18,53 @@ cd ai-desktop-launcher
 ./build.sh --install
 ```
 
-- `./build.sh`: chỉ build ra `build/AI Desktop Launcher.app`.
-- `./build.sh --install`: build, cài vào `~/Applications/AI Desktop Launcher.app` rồi mở app. Bản cũ (`claudex-desktop-mac-profile.app`) nếu có sẽ bị gỡ.
+- `./build.sh`: build only, into `build/AI Desktop Launcher.app`.
+- `./build.sh --install`: build, install to `~/Applications/AI Desktop Launcher.app`, and launch it. Any previous version (`claudex-desktop-mac-profile.app`) is removed.
 
-Sửa code xong thì chạy lại `./build.sh --install`.
+After changing the code, run `./build.sh --install` again.
 
-## Sử dụng
+## Usage
 
-Bấm icon trên thanh menu:
+The app's UI is in Vietnamese; menu labels are shown in quotes below.
 
-- Mỗi app (Claude, Codex) có một danh sách profile. Bấm vào tên để mở. `●` là đang chạy, `○` là chưa chạy.
-- **Quản lý Claude / Quản lý Codex**:
-  - **Thêm profile…**: đặt tên (chữ, số, `-`, `_`), app mở ngay để bạn đăng nhập.
-  - **Tạo launcher cho Dock**: tạo `~/Applications/<App> (<tên>).app` dùng icon của app gốc, kéo vào Dock để mở nhanh.
-  - **Hiện thư mục dữ liệu**: mở thư mục profile trong Finder.
-  - **Copy lệnh Codex CLI**: copy `CODEX_HOME="…" codex` để dùng Codex CLI với cùng profile.
-  - **Xoá profile…**: chuyển thư mục profile và launcher vào Thùng rác. Profile `default` không xoá được.
-- **Mở cùng macOS**: tự chạy khi đăng nhập.
-- **Làm mới** (`⌘R`), **Thoát** (`⌘Q`).
+Click the menu bar icon:
 
-## Dữ liệu profile
+- Each app (Claude, Codex) has its own list of profiles. Click a name to open it. `●` means running, `○` means not running.
+- **"Quản lý Claude" / "Quản lý Codex"** (Manage):
+  - **"Thêm profile…"** (Add profile): enter a name (letters, digits, `-`, `_`); the app opens right away so you can sign in.
+  - **"Tạo launcher cho Dock"** (Create Dock launcher): creates `~/Applications/<App> (<name>).app` using the original app's icon, which you can drag to the Dock.
+  - **"Hiện thư mục dữ liệu"** (Show data folder): reveals the profile folder in Finder.
+  - **"Copy lệnh Codex CLI"** (Copy Codex CLI command): copies `CODEX_HOME="…" codex` so you can use the Codex CLI with the same profile.
+  - **"Xoá profile…"** (Delete profile): moves the profile folder and its launcher to the Trash. The `default` profile cannot be deleted.
+- **"Mở cùng macOS"** (Open at login): start automatically when you log in.
+- **"Làm mới"** (Refresh, `⌘R`), **"Thoát"** (Quit, `⌘Q`).
 
-| | `default` | profile `<tên>` |
+## Profile data
+
+| | `default` | profile `<name>` |
 |---|---|---|
-| Claude | `~/Library/Application Support/Claude` | `--user-data-dir=~/.claude-<tên>` |
-| Codex | `~/.codex` | `CODEX_HOME=~/.codex-<tên>`, Electron: `~/.codex-<tên>/electron-user-data` |
+| Claude | `~/Library/Application Support/Claude` | `--user-data-dir=~/.claude-<name>` |
+| Codex | `~/.codex` | `CODEX_HOME=~/.codex-<name>`, Electron: `~/.codex-<name>/electron-user-data` |
 
-Dùng chung định dạng thư mục với các script `claude-mac-profile` và `codex-mac-profile`, nên profile đã tạo bằng script sẽ tự hiện trong menu.
+The folder layout matches the `claude-mac-profile` and `codex-mac-profile` scripts, so profiles created with those scripts show up in the menu automatically.
 
-## Lưu ý
+## Notes
 
-- Lần đầu đăng nhập profile mới: tắt các cửa sổ khác của cùng app, rồi đăng nhập bằng email/magic link.
-- App được ký ad-hoc. Nếu macOS chặn, chuột phải vào app → **Open**.
-- Khi mở Codex, app bỏ biến môi trường `CODEX_ACCESS_TOKEN` để mỗi profile dùng đúng thông tin đăng nhập của nó.
+- First sign-in to a new profile: close other windows of the same app first, then sign in with email/magic link.
+- The app is ad-hoc signed. If macOS blocks it, right-click the app → **Open**.
+- When launching Codex, the app removes the `CODEX_ACCESS_TOKEN` environment variable so each profile uses its own credentials.
 
-## Cấu trúc
+## Project structure
 
 ```
-Sources/AIDesktopLauncher.swift   # toàn bộ app (SwiftUI MenuBarExtra)
+Sources/AIDesktopLauncher.swift   # the whole app (SwiftUI MenuBarExtra)
 Info.plist                        # bundle: local.phuongbv.ai-desktop-launcher
-build.sh                          # build, ký ad-hoc, cài
-Assets/                           # icon app & icon menu bar
+build.sh                          # build, ad-hoc sign, install
+Assets/                           # app icon & menu bar icon
 ```
 
-## Icon
+## Icons
 
-- `Assets/AppIcon.svg`: icon app (Finder, Spotlight, Launchpad). `AppIcon.iconset` được render sẵn từ file này, `build.sh` dùng `iconutil` để tạo `.icns`.
-- `Assets/MenuBarIcon.svg`: icon thanh menu, dạng template nên tự đổi màu theo menu bar sáng/tối.
-- Sửa SVG xong thì render lại PNG (vd: `rsvg-convert -w 36 -h 36 MenuBarIcon.svg -o MenuBarIcon@2x.png`) rồi chạy `./build.sh --install`.
+- `Assets/AppIcon.svg`: the app icon (Finder, Spotlight, Launchpad). `AppIcon.iconset` is pre-rendered from it; `build.sh` uses `iconutil` to produce the `.icns`.
+- `Assets/MenuBarIcon.svg`: the menu bar icon. It is a template image, so it adapts to light and dark menu bars.
+- After editing an SVG, re-render the PNGs (e.g. `rsvg-convert -w 36 -h 36 MenuBarIcon.svg -o MenuBarIcon@2x.png`) and run `./build.sh --install`.
