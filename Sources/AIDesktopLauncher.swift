@@ -28,6 +28,16 @@ enum Tool: String, CaseIterable, Identifiable {
         return self == .claude ? h + "/Library/Application Support/Claude" : h + "/.codex"
     }
 
+    /// The installed app's own icon (cached), or a generic app icon.
+    var icon: NSImage {
+        if let cached = Tool.iconCache[self] { return cached }
+        let img = appURL.map { NSWorkspace.shared.icon(forFile: $0.path) }
+            ?? NSImage(systemSymbolName: "app", accessibilityDescription: nil) ?? NSImage()
+        Tool.iconCache[self] = img
+        return img
+    }
+    private static var iconCache: [Tool: NSImage] = [:]
+
     var appURL: URL? {
         let h = NSHomeDirectory()
         let candidates = self == .claude
@@ -74,7 +84,8 @@ func shQuote(_ s: String) -> String {
 @MainActor
 final class ProfileStore: ObservableObject {
     @Published var profiles: [Tool: [Profile]] = [:]
-    @Published var running: Set<String> = []
+    /// Profile id → PID of its main app process, for profiles that are running.
+    @Published var running: [String: pid_t] = [:]
     @Published var launchAtLogin = false
 
     private var timer: Timer?
@@ -94,10 +105,10 @@ final class ProfileStore: ObservableObject {
         for tool in Tool.allCases { result[tool] = scan(tool) }
         profiles = result
 
-        let cmds = runningCommands()
-        var r: Set<String> = []
+        let procs = runningProcesses()
+        var r: [String: pid_t] = [:]
         for list in result.values {
-            for p in list where isRunning(p, cmds: cmds) { r.insert(p.id) }
+            for p in list { if let pid = mainPID(p, procs: procs) { r[p.id] = pid } }
         }
         running = r
         launchAtLogin = SMAppService.mainApp.status == .enabled
@@ -119,37 +130,51 @@ final class ProfileStore: ObservableObject {
         return out
     }
 
-    private func runningCommands() -> [String] {
+    private struct Proc { let pid: pid_t; let command: String }
+
+    private func runningProcesses() -> [Proc] {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/ps")
-        p.arguments = ["-axo", "command="]
+        p.arguments = ["-axo", "pid=,command="]
         let pipe = Pipe()
         p.standardOutput = pipe
         p.standardError = FileHandle.nullDevice
         do { try p.run() } catch { return [] }
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
-        return String(decoding: data, as: UTF8.self).split(separator: "\n").map(String.init)
-    }
-
-    private func isRunning(_ p: Profile, cmds: [String]) -> Bool {
-        guard let app = p.tool.appURL else { return false }
-        // Only consider the main process (Contents/MacOS), skip Helpers
-        let exe = app.path + "/Contents/MacOS/"
-        let mains = cmds.filter { $0.hasPrefix(exe) }
-        if let ud = p.userDataDir {
-            return mains.contains { $0.contains("--user-data-dir=\(ud)") }
+        return String(decoding: data, as: UTF8.self).split(separator: "\n").compactMap { line in
+            let t = line.drop { $0 == " " }
+            guard let sp = t.firstIndex(of: " "), let pid = pid_t(t[..<sp]) else { return nil }
+            return Proc(pid: pid, command: String(t[t.index(after: sp)...]))
         }
-        return mains.contains { !$0.contains("--user-data-dir=") }
     }
 
-    func isRunning(_ p: Profile) -> Bool { running.contains(p.id) }
+    /// PID of the profile's main process (Contents/MacOS, not a Helper), if it is running.
+    private func mainPID(_ p: Profile, procs: [Proc]) -> pid_t? {
+        guard let app = p.tool.appURL else { return nil }
+        let exe = app.path + "/Contents/MacOS/"
+        let mains = procs.filter { $0.command.hasPrefix(exe) }
+        if let ud = p.userDataDir {
+            // Exact match, so "~/.claude-work" does not also match "~/.claude-work2"
+            let flag = "--user-data-dir=\(ud)"
+            return mains.first { $0.command.hasSuffix(flag) || $0.command.contains(flag + " ") }?.pid
+        }
+        return mains.first { !$0.command.contains("--user-data-dir=") }?.pid
+    }
+
+    func isRunning(_ p: Profile) -> Bool { running[p.id] != nil }
 
     // MARK: Actions
 
     func launch(_ p: Profile) {
         guard let app = p.tool.appURL else {
             info("\(p.tool.title) is not installed", "Could not find \(p.tool.title) in /Applications.")
+            return
+        }
+        // Already running: bring that instance to the front instead of starting another one
+        if let pid = mainPID(p, procs: runningProcesses()),
+           let instance = NSRunningApplication(processIdentifier: pid) {
+            bringToFront(instance)
             return
         }
         prepare(p)
@@ -178,6 +203,20 @@ final class ProfileStore: ObservableObject {
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 2_000_000_000)
             self?.refresh()
+        }
+    }
+
+    /// Brings a running instance and its windows to the front. Runs after a short delay so the
+    /// menu bar panel has finished closing; otherwise macOS hands focus back to the app that was
+    /// frontmost before the panel opened.
+    private func bringToFront(_ instance: NSRunningApplication) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            instance.unhide()
+            if #available(macOS 14.0, *) {
+                instance.activate(options: [.activateAllWindows])
+            } else {
+                instance.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+            }
         }
     }
 
@@ -308,9 +347,16 @@ final class ProfileStore: ObservableObject {
         a.informativeText = "Choose a name (letters, digits, '-' and '_'). The app opens right away so you can sign in.\nTip: close other \(tool.title) windows before signing in."
         let tf = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
         tf.placeholderString = "e.g. work"
-        a.accessoryView = tf
+        let box = NSView(frame: tf.frame)
+        box.addSubview(tf)
+        a.accessoryView = box
         a.addButton(withTitle: "Create & Open")
         a.addButton(withTitle: "Cancel")
+        // Line the field up with the (system-sized) buttons so everything has the same width
+        a.layout()
+        let button = a.buttons[0].convert(a.buttons[0].bounds, to: nil)
+        let container = box.convert(box.bounds, to: nil)
+        tf.frame = NSRect(x: button.minX - container.minX, y: 0, width: button.width, height: tf.frame.height)
         a.window.initialFirstResponder = tf
         guard a.runModal() == .alertFirstButtonReturn else { return nil }
         return tf.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -337,48 +383,306 @@ final class ProfileStore: ObservableObject {
 }
 
 // MARK: - UI
+//
+// Menu bar panel = the main interaction: launch a profile or add one.
+// Settings window = everything else: open at login and per-profile management.
+// The panel window itself is the Liquid Glass layer (macOS 26+); its content stays plain and
+// menu-like, following Apple's guidance not to stack glass on glass.
 
 struct MenuContent: View {
     @ObservedObject var store: ProfileStore
 
     var body: some View {
-        ForEach(Tool.allCases) { tool in
-            Section(tool.appURL == nil ? "\(tool.title) — not installed" : tool.title) {
-                ForEach(store.profiles[tool] ?? []) { p in
-                    Button(label(p)) { store.launch(p) }
-                        .disabled(tool.appURL == nil)
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Tool.allCases) { tool in
+                ToolSection(store: store, tool: tool)
+                    .padding(.bottom, 8)
+            }
+            Divider()
+                .padding(.bottom, 8)
+            footer
+        }
+        .padding(12)
+        .frame(width: 220)
+        // ⌘R refreshes without a visible button (the list also refreshes on open and every 5s)
+        .background(Button("") { store.refresh() }.keyboardShortcut("r").hidden())
+        .onAppear { store.refresh() }
+    }
+
+    private var footer: some View {
+        HStack {
+            FooterButton(title: "Quit", systemImage: "power") { NSApp.terminate(nil) }
+                .keyboardShortcut("q")
+                .help("Quit AI Desktop Launcher (⌘Q)")
+            Spacer()
+            SettingsButton {
+                FooterLabel(title: "Settings", systemImage: "gearshape")
+            }
+            .buttonStyle(FooterButtonStyle())
+            .help("Settings… (⌘,)")
+        }
+    }
+}
+
+/// Small capsule button with a resting fill, so it reads as clickable without hovering.
+struct FooterButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        FooterButtonBody(configuration: configuration)
+    }
+
+    private struct FooterButtonBody: View {
+        let configuration: ButtonStyle.Configuration
+        @State private var hovering = false
+
+        var body: some View {
+            configuration.label
+                .padding(.horizontal, 10)
+                .frame(height: 24)
+                .background(
+                    Capsule().fill(Color.primary.opacity(
+                        configuration.isPressed ? 0.16 : (hovering ? 0.11 : 0.06)))
+                )
+                .contentShape(Capsule())
+                .onHover { hovering = $0 }
+        }
+    }
+}
+
+struct FooterLabel: View {
+    let title: String
+    let systemImage: String
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: systemImage).font(.system(size: 11, weight: .medium))
+            Text(title).font(.system(size: 12))
+        }
+        .foregroundStyle(.primary.opacity(0.8))
+    }
+}
+
+struct FooterButton: View {
+    let title: String
+    let systemImage: String
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) { FooterLabel(title: title, systemImage: systemImage) }
+            .buttonStyle(FooterButtonStyle())
+    }
+}
+
+/// Opens the Settings window and brings it to the front (the app has no Dock icon).
+struct SettingsButton<Label: View>: View {
+    @ViewBuilder var label: Label
+
+    var body: some View {
+        if #available(macOS 14.0, *) {
+            Modern(label: label)
+        } else {
+            Button {
+                NSApp.activate(ignoringOtherApps: true)
+                NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+            } label: { label }
+            .keyboardShortcut(",")
+        }
+    }
+
+    @available(macOS 14.0, *)
+    private struct Modern: View {
+        let label: Label
+        @Environment(\.openSettings) private var openSettings
+        var body: some View {
+            Button {
+                NSApp.activate(ignoringOtherApps: true)
+                openSettings()
+            } label: { label }
+            .keyboardShortcut(",")
+        }
+    }
+}
+
+struct StatusDot: View {
+    let running: Bool
+    var body: some View {
+        Circle()
+            .fill(running ? Color.green : Color.clear)
+            .overlay(Circle().strokeBorder(running ? Color.clear : Color.secondary.opacity(0.5), lineWidth: 1))
+            .frame(width: 7, height: 7)
+            .help(running ? "Running" : "Not running")
+    }
+}
+
+struct ToolSection: View {
+    @ObservedObject var store: ProfileStore
+    let tool: Tool
+
+    private var installed: Bool { tool.appURL != nil }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Text(tool.title.uppercased())
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                if !installed {
+                    Text("· not installed")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
                 }
-                Menu("Manage \(tool.title)") {
-                    ForEach(store.profiles[tool] ?? []) { p in
-                        Menu(p.name) {
-                            Button("Open") { store.launch(p) }
-                            Button("Create Dock Launcher") { store.createLauncher(p) }
-                            Button("Show Data Folder") { store.revealData(p) }
-                            if tool == .codex {
-                                Button("Copy Codex CLI Command") { store.copyCLI(p) }
-                            }
-                            if !p.isDefault {
-                                Divider()
-                                Button("Delete Profile…") { store.delete(p) }
-                            }
-                        }
+                Spacer()
+                Button { store.addProfile(tool) } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 10, weight: .bold))
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .disabled(!installed)
+                .help("Add \(tool.title) Profile…")
+            }
+            .padding(.horizontal, 8)
+            .padding(.bottom, 2)
+
+            VStack(spacing: 0) {
+                ForEach(store.profiles[tool] ?? []) { p in
+                    ProfileRow(tool: tool, name: p.name, running: store.isRunning(p), enabled: installed) {
+                        // Close the panel first so it doesn't pull focus back after the switch
+                        NSApp.keyWindow?.orderOut(nil)
+                        store.launch(p)
                     }
-                    Divider()
-                    Button("Add \(tool.title) Profile…") { store.addProfile(tool) }
+                }
+            }
+            .padding(3)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color.primary.opacity(0.045))
+            )
+            .opacity(installed ? 1 : 0.45)
+        }
+    }
+}
+
+/// Large launch row: app icon (with a green dot when running), profile name, chevron on hover.
+struct ProfileRow: View {
+    let tool: Tool
+    let name: String
+    let running: Bool
+    let enabled: Bool
+    let action: () -> Void
+
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(nsImage: tool.icon)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: 26, height: 26)
+                .overlay(alignment: .bottomTrailing) {
+                    if running {
+                        Circle()
+                            .fill(Color.green)
+                            .frame(width: 9, height: 9)
+                            .overlay(Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 2))
+                            .offset(x: 2, y: 2)
+                    }
+                }
+            Text(name)
+                .font(.system(size: 13, weight: .medium))
+            Spacer()
+            Image(systemName: "chevron.right")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.tertiary)
+                .opacity(hovering && enabled ? 1 : 0)
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 40)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(hovering && enabled ? Color.primary.opacity(0.08) : Color.clear)
+        )
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .onTapGesture { if enabled { action() } }
+        .help(running ? "Switch to \(tool.title) (\(name))" : "Open \(tool.title) (\(name))")
+    }
+}
+
+// MARK: - Settings window
+
+struct SettingsView: View {
+    @ObservedObject var store: ProfileStore
+
+    var body: some View {
+        TabView {
+            GeneralSettings(store: store)
+                .tabItem { Label("General", systemImage: "gearshape") }
+            ProfilesSettings(store: store)
+                .tabItem { Label("Profiles", systemImage: "person.2") }
+        }
+        .frame(width: 520, height: 420)
+        .onAppear { store.refresh() }
+    }
+}
+
+struct GeneralSettings: View {
+    @ObservedObject var store: ProfileStore
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Open at Login", isOn: Binding(
+                    get: { store.launchAtLogin },
+                    set: { store.setLaunchAtLogin($0) }
+                ))
+            }
+            Section {
+                LabeledContent("Version",
+                               value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—")
+                Link("GitHub repository",
+                     destination: URL(string: "https://github.com/phuongbv00/ai-desktop-launcher")!)
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+struct ProfilesSettings: View {
+    @ObservedObject var store: ProfileStore
+
+    var body: some View {
+        Form {
+            ForEach(Tool.allCases) { tool in
+                Section {
+                    ForEach(store.profiles[tool] ?? []) { p in
+                        HStack(spacing: 10) {
+                            StatusDot(running: store.isRunning(p))
+                            Text(p.name)
+                            Spacer()
+                            Button { store.createLauncher(p) } label: { Image(systemName: "dock.rectangle") }
+                                .help("Create Dock Launcher")
+                            Button { store.revealData(p) } label: { Image(systemName: "folder") }
+                                .help("Show Data Folder")
+                            if tool == .codex {
+                                Button { store.copyCLI(p) } label: { Image(systemName: "terminal") }
+                                    .help("Copy Codex CLI Command")
+                            }
+                            Button(role: .destructive) { store.delete(p) } label: { Image(systemName: "trash") }
+                                .help(p.isDefault ? "The default profile cannot be deleted" : "Delete Profile…")
+                                .disabled(p.isDefault)
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(tool.appURL == nil)
+                    }
+                } header: {
+                    HStack {
+                        Text(tool.appURL == nil ? "\(tool.title) — not installed" : tool.title)
+                        Spacer()
+                        Button("Add Profile…") { store.addProfile(tool) }
+                            .disabled(tool.appURL == nil)
+                    }
                 }
             }
         }
-        Divider()
-        Toggle("Open at Login", isOn: Binding(
-            get: { store.launchAtLogin },
-            set: { store.setLaunchAtLogin($0) }
-        ))
-        Button("Refresh") { store.refresh() }.keyboardShortcut("r")
-        Button("Quit AI Desktop Launcher") { NSApp.terminate(nil) }.keyboardShortcut("q")
-    }
-
-    private func label(_ p: Profile) -> String {
-        (store.isRunning(p) ? "●  " : "○  ") + p.name
+        .formStyle(.grouped)
     }
 }
 
@@ -410,6 +714,10 @@ struct AIDesktopLauncherApp: App {
         } label: {
             Image(nsImage: menuBarImage())
         }
-        .menuBarExtraStyle(.menu)
+        .menuBarExtraStyle(.window)
+
+        Settings {
+            SettingsView(store: store)
+        }
     }
 }

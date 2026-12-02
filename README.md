@@ -2,7 +2,7 @@
 
 A macOS menu bar app for launching and managing multiple **Claude Desktop** and **Codex/ChatGPT Desktop** profiles side by side. Each profile has its own account and data.
 
-The app lives only in the menu bar; it has no Dock icon.
+The app lives only in the menu bar; it has no Dock icon. Its panel is built with SwiftUI and uses **Liquid Glass** on macOS 26 and later (it falls back to standard materials on macOS 13–15).
 
 ## Requirements
 
@@ -25,17 +25,24 @@ After changing the code, run `./build.sh --install` again.
 
 ## Usage
 
-Click the menu bar icon:
+### Menu bar panel
 
-- Each app (Claude, Codex) has its own list of profiles. Click a name to open it. `●` means running, `○` means not running.
-- **Manage Claude / Manage Codex**:
-  - **Add Profile…**: enter a name (letters, digits, `-`, `_`); the app opens right away so you can sign in.
+Click the menu bar icon. The panel is for launching:
+
+- Each app (Claude, Codex) lists its profiles with the app's own icon. Click a profile row to open it. A green dot on the icon means it is running; clicking a running profile switches to that instance instead of starting a new one.
+- **+** next to an app's name adds a profile: enter a name (letters, digits, `-`, `_`); the app opens right away so you can sign in.
+- Bottom bar: **⏻ Quit** on the left (`⌘Q`), **⚙ Settings** on the right (`⌘,`).
+- The list refreshes when the panel opens and every 5 seconds; `⌘R` refreshes it on demand.
+
+### Settings
+
+- **General**: **Open at Login** (start automatically when you log in), version, link to this repository.
+- **Profiles**: every profile with its status and actions:
   - **Create Dock Launcher**: creates `~/Applications/<App> (<name>).app` using the original app's icon, which you can drag to the Dock.
   - **Show Data Folder**: reveals the profile folder in Finder.
-  - **Copy Codex CLI Command**: copies `CODEX_HOME="…" codex` so you can use the Codex CLI with the same profile.
+  - **Copy Codex CLI Command** (Codex only): copies `CODEX_HOME="…" codex` so you can use the Codex CLI with the same profile.
   - **Delete Profile…**: moves the profile folder and its launcher to the Trash. The `default` profile cannot be deleted.
-- **Open at Login**: start automatically when you log in.
-- **Refresh** (`⌘R`), **Quit** (`⌘Q`).
+  - **Add Profile…**
 
 ## Profile data
 
@@ -55,7 +62,7 @@ The folder layout matches the `claude-mac-profile` and `codex-mac-profile` scrip
 ## Project structure
 
 ```
-Sources/AIDesktopLauncher.swift   # the whole app (SwiftUI MenuBarExtra)
+Sources/AIDesktopLauncher.swift   # the whole app (SwiftUI MenuBarExtra, Liquid Glass UI)
 Info.plist                        # bundle: local.phuongbv.ai-desktop-launcher
 build.sh                          # build, ad-hoc sign, install
 Assets/                           # app icon & menu bar icon
