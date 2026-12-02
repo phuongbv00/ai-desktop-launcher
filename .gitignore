@@ -1,0 +1,15 @@
+# Build output
+build/
+*.log
+
+# macOS
+.DS_Store
+
+# Secrets / local config
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.mobileprovision
+.claude/settings.local.json
