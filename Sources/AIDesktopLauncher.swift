@@ -23,6 +23,11 @@ enum Tool: String, CaseIterable, Identifiable {
             : [marker, "auth.json", "electron-user-data"]
     }
 
+    /// URL schemes the app handles that can carry a sign-in callback (magic link, SSO).
+    var schemes: [String] {
+        self == .claude ? ["claude", "msauth.com.anthropic.claudefordesktop"] : ["codex"]
+    }
+
     var defaultDir: String {
         let h = NSHomeDirectory()
         return self == .claude ? h + "/Library/Application Support/Claude" : h + "/.codex"
@@ -87,11 +92,26 @@ final class ProfileStore: ObservableObject {
     /// Profile id → PID of its main app process, for profiles that are running.
     @Published var running: [String: pid_t] = [:]
     @Published var launchAtLogin = false
+    /// Become the handler for the apps' URL schemes and send each link (e.g. a magic-link
+    /// sign-in callback) to the right profile instead of whichever instance macOS picks.
+    @Published var routeLinks: Bool {
+        didSet {
+            UserDefaults.standard.set(routeLinks, forKey: "routeLinks")
+            if routeLinks { claimSchemes(force: true) } else { releaseSchemes() }
+        }
+    }
+
+    static let shared = ProfileStore()
 
     private var timer: Timer?
     private let fm = FileManager.default
+    /// Last profile opened from this app, per tool: the likely target of a sign-in link.
+    private var lastLaunched: [Tool: (id: String, at: Date)] = [:]
+    /// Schemes we could not claim (e.g. the user declined): not retried until the setting is toggled.
+    private var claimFailed: Set<String> = []
 
-    init() {
+    private init() {
+        routeLinks = UserDefaults.standard.object(forKey: "routeLinks") as? Bool ?? true
         refresh()
         timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
@@ -112,6 +132,8 @@ final class ProfileStore: ObservableObject {
         }
         running = r
         launchAtLogin = SMAppService.mainApp.status == .enabled
+        // The apps re-register themselves as the scheme handler when they start: take it back.
+        claimSchemes(force: false)
     }
 
     private func scan(_ tool: Tool) -> [Profile] {
@@ -178,6 +200,7 @@ final class ProfileStore: ObservableObject {
             return
         }
         prepare(p)
+        lastLaunched[p.tool] = (p.id, Date())
         var args = ["-n", "-a", app.path]
         if p.tool == .codex { args += ["--env", "CODEX_HOME=\(p.dir)"] }
         if let ud = p.userDataDir { args += ["--args", "--user-data-dir=\(ud)"] }
@@ -227,6 +250,109 @@ final class ProfileStore: ObservableObject {
         }
         if let ud = p.userDataDir { try? fm.createDirectory(atPath: ud, withIntermediateDirectories: true) }
         fm.createFile(atPath: p.dir + "/" + p.tool.marker, contents: nil)
+    }
+
+    // MARK: Link routing
+    //
+    // Every instance of an app shares one bundle id, so macOS delivers a `claude://` link to
+    // whichever instance it likes (in practice the default profile). This app registers as the
+    // scheme handler instead and forwards the link, as a GetURL Apple Event, to one process.
+
+    private var ownBundle: URL { Bundle.main.bundleURL.standardizedFileURL }
+
+    private func claimSchemes(force: Bool) {
+        guard routeLinks else { return }
+        if force { claimFailed.removeAll() }
+        for tool in Tool.allCases where tool.appURL != nil {
+            for scheme in tool.schemes where !claimFailed.contains(scheme) {
+                guard let probe = URL(string: scheme + "://"),
+                      NSWorkspace.shared.urlForApplication(toOpen: probe)?.standardizedFileURL != ownBundle
+                else { continue }
+                NSWorkspace.shared.setDefaultApplication(at: ownBundle, toOpenURLsWithScheme: scheme) { [weak self] error in
+                    guard error != nil else { return }
+                    Task { @MainActor [weak self] in self?.claimFailed.insert(scheme) }
+                }
+            }
+        }
+    }
+
+    private func releaseSchemes() {
+        for tool in Tool.allCases {
+            guard let app = tool.appURL else { continue }
+            for scheme in tool.schemes {
+                guard let probe = URL(string: scheme + "://"),
+                      NSWorkspace.shared.urlForApplication(toOpen: probe)?.standardizedFileURL == ownBundle
+                else { continue }
+                NSWorkspace.shared.setDefaultApplication(at: app, toOpenURLsWithScheme: scheme) { _ in }
+            }
+        }
+    }
+
+    /// Sends a link to the profile it belongs to. One running instance: that one. Several: ask,
+    /// with the profile opened most recently (the one signing in) as the default choice.
+    func route(_ url: URL) {
+        guard let scheme = url.scheme?.lowercased(),
+              let tool = Tool.allCases.first(where: { $0.schemes.contains(scheme) }),
+              let app = tool.appURL else { return }
+
+        let procs = runningProcesses()
+        var live: [(profile: Profile, pid: pid_t)] = scan(tool).compactMap { p in
+            mainPID(p, procs: procs).map { (p, $0) }
+        }
+        // Most likely target first: the profile opened last from here, then the newest process
+        let recent = lastLaunched[tool].flatMap { Date().timeIntervalSince($0.at) < 30 * 60 ? $0.id : nil }
+        live.sort { a, b in
+            if (a.profile.id == recent) != (b.profile.id == recent) { return a.profile.id == recent }
+            return a.pid > b.pid
+        }
+
+        switch live.count {
+        case 0:
+            // Nothing running: let the app start (its default profile) and handle the link itself
+            NSWorkspace.shared.open([url], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
+        case 1:
+            deliver(url, to: live[0].pid, label: "\(tool.title) (\(live[0].profile.name))")
+        default:
+            guard let i = chooseProfile(tool: tool, names: live.map(\.profile.name)) else { return }
+            deliver(url, to: live[i].pid, label: "\(tool.title) (\(live[i].profile.name))")
+        }
+    }
+
+    private func deliver(_ url: URL, to pid: pid_t, label: String) {
+        let link = url.absoluteString
+        Task.detached {
+            let event = NSAppleEventDescriptor(
+                eventClass: AEEventClass(kInternetEventClass),
+                eventID: AEEventID(kAEGetURL),
+                targetDescriptor: NSAppleEventDescriptor(processIdentifier: pid),
+                returnID: AEReturnID(kAutoGenerateReturnID),
+                transactionID: AETransactionID(kAnyTransactionID))
+            event.setParam(NSAppleEventDescriptor(string: link), forKeyword: AEKeyword(keyDirectObject))
+            do {
+                _ = try event.sendEvent(options: [.waitForReply], timeout: 30)
+                await MainActor.run { [weak self] in
+                    if let instance = NSRunningApplication(processIdentifier: pid) { self?.bringToFront(instance) }
+                }
+            } catch {
+                let code = (error as NSError).code
+                let hint = code == -1743
+                    ? "Allow AI Desktop Launcher to control \(label) in System Settings → Privacy & Security → Automation."
+                    : error.localizedDescription
+                await MainActor.run { [weak self] in self?.info("Could not send the link to \(label)", hint) }
+            }
+        }
+    }
+
+    private func chooseProfile(tool: Tool, names: [String]) -> Int? {
+        NSApp.activate(ignoringOtherApps: true)
+        let a = NSAlert()
+        a.messageText = "Open this \(tool.title) link in which profile?"
+        a.informativeText = "Several \(tool.title) profiles are running. Sign-in links finish in the profile you pick."
+        let shown = Array(names.prefix(6))
+        for n in shown { a.addButton(withTitle: n) }
+        a.addButton(withTitle: "Cancel")
+        let r = a.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+        return r >= 0 && r < shown.count ? r : nil
     }
 
     func addProfile(_ tool: Tool) {
@@ -479,6 +605,8 @@ struct SettingsButton<Label: View>: View {
             Modern(label: label)
         } else {
             Button {
+                // Close the menu bar panel first; otherwise it stays open over the Settings window
+                NSApp.keyWindow?.orderOut(nil)
                 NSApp.activate(ignoringOtherApps: true)
                 NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
             } label: { label }
@@ -492,6 +620,8 @@ struct SettingsButton<Label: View>: View {
         @Environment(\.openSettings) private var openSettings
         var body: some View {
             Button {
+                // Close the menu bar panel first; otherwise it stays open over the Settings window
+                NSApp.keyWindow?.orderOut(nil)
                 NSApp.activate(ignoringOtherApps: true)
                 openSettings()
             } label: { label }
@@ -635,6 +765,13 @@ struct GeneralSettings: View {
                 ))
             }
             Section {
+                Toggle("Send sign-in links to the right profile", isOn: $store.routeLinks)
+            } footer: {
+                Text("Handles claude:// and codex:// links (such as magic-link sign-in) and opens each in the profile that is signing in, instead of always the default one.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            Section {
                 LabeledContent("Version",
                                value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—")
                 Link("GitHub repository",
@@ -704,9 +841,19 @@ func menuBarImage() -> NSImage {
     return img
 }
 
+/// Receives the URLs this app handles (see Info.plist) and routes them to a profile.
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func application(_ application: NSApplication, open urls: [URL]) {
+        Task { @MainActor in
+            for url in urls { ProfileStore.shared.route(url) }
+        }
+    }
+}
+
 @main
 struct AIDesktopLauncherApp: App {
-    @StateObject private var store = ProfileStore()
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @ObservedObject private var store = ProfileStore.shared
 
     var body: some Scene {
         MenuBarExtra {

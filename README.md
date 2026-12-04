@@ -55,7 +55,7 @@ The folder layout matches the `claude-mac-profile` and `codex-mac-profile` scrip
 
 ## Notes
 
-- First sign-in to a new profile: close other windows of the same app first, then sign in with email/magic link.
+- Sign-in links (magic link, SSO): every instance of an app shares one bundle id, so macOS would hand a `claude://` link to whichever instance it picks (usually `default`). With **Send sign-in links to the right profile** on (Settings → General, on by default), the launcher registers as the handler for `claude://` and `codex://` and forwards each link to the right instance: if only one is running it gets the link, and if several are running you choose, with the profile you opened most recently selected first. The first time, macOS asks whether the launcher may control Claude/Codex (Automation); allow it.
 - The app is ad-hoc signed. If macOS blocks it, right-click the app → **Open**.
 - When launching Codex, the app removes the `CODEX_ACCESS_TOKEN` environment variable so each profile uses its own credentials.
 

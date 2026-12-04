@@ -13,5 +13,19 @@
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key><string>Claude and Codex links</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>claude</string>
+        <string>msauth.com.anthropic.claudefordesktop</string>
+        <string>codex</string>
+      </array>
+    </dict>
+  </array>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Sends sign-in links to the Claude or Codex profile they belong to.</string>
 </dict>
 </plist>
