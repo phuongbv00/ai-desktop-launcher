@@ -414,7 +414,7 @@ final class ProfileStore: ObservableObject {
                 "CFBundleExecutable": "launch",
                 "CFBundleIconFile": "app.icns",
                 "CFBundlePackageType": "APPL",
-                "CFBundleVersion": "1.0",
+                "CFBundleVersion": "0.1.0",
                 "LSUIElement": true,
             ]
             let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
